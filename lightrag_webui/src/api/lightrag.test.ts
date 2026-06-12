@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import type { useSettingsStore as SettingsStoreType } from '../stores/settings'
 
 type DocumentsRequest = {
   status_filter?: 'pending' | 'processing' | 'preprocessed' | 'processed' | 'failed' | null
@@ -28,6 +29,7 @@ const storageMock = () => {
 }
 
 let apiModule: LightragApiModule
+let settingsStore: typeof SettingsStoreType
 
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'localStorage', {
@@ -39,6 +41,8 @@ beforeAll(async () => {
     configurable: true
   })
 
+  const settingsModule = await import('../stores/settings')
+  settingsStore = settingsModule.useSettingsStore
   apiModule = await import('./lightrag')
 })
 
@@ -261,5 +265,40 @@ describe('isUserAbortError', () => {
     const controller = new AbortController()
     expect(apiModule.isUserAbortError(controller.signal, new Error('network down'))).toBe(false)
     expect(apiModule.isUserAbortError(undefined, new Error('network down'))).toBe(false)
+  })
+})
+
+describe('workspace header injection', () => {
+  afterEach(() => {
+    settingsStore.getState().setCurrentWorkspace('')
+  })
+
+  test('currentWorkspace defaults to empty string', () => {
+    expect(settingsStore.getState().currentWorkspace).toBe('')
+  })
+
+  test('setCurrentWorkspace updates the stored value', () => {
+    settingsStore.getState().setCurrentWorkspace('project_alpha')
+    expect(settingsStore.getState().currentWorkspace).toBe('project_alpha')
+  })
+
+  test('setCurrentWorkspace can be reset to empty string', () => {
+    settingsStore.getState().setCurrentWorkspace('alpha')
+    settingsStore.getState().setCurrentWorkspace('')
+    expect(settingsStore.getState().currentWorkspace).toBe('')
+  })
+
+  test('non-empty workspace satisfies the injection guard (truthy)', () => {
+    settingsStore.getState().setCurrentWorkspace('project_alpha')
+    const ws = settingsStore.getState().currentWorkspace
+    // Mirrors the `if (workspace)` guard in both Axios interceptor and stream fetch
+    expect(!!ws).toBe(true)
+  })
+
+  test('empty workspace fails the injection guard (falsy) — no header sent', () => {
+    settingsStore.getState().setCurrentWorkspace('')
+    const ws = settingsStore.getState().currentWorkspace
+    // Mirrors the `if (workspace)` guard — empty string means no header injected
+    expect(!!ws).toBe(false)
   })
 })

@@ -458,7 +458,7 @@ def _make_client(monkeypatch, addon_params=None):
 
     app = FastAPI()
     app.include_router(
-        create_document_routes(rag, SimpleNamespace(), api_key="test-key")
+        create_document_routes(lambda req: rag, lambda req: SimpleNamespace(), api_key="test-key")
     )
     return TestClient(app), captured
 

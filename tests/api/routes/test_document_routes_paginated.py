@@ -68,8 +68,8 @@ _fake_doc_status = _FakeDocStatusStorage()
 _app = FastAPI()
 _app.include_router(
     create_document_routes(
-        SimpleNamespace(doc_status=_fake_doc_status),
-        SimpleNamespace(),
+        lambda req: SimpleNamespace(doc_status=_fake_doc_status),
+        lambda req: SimpleNamespace(),
         api_key="test-key",
     )
 )

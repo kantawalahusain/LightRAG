@@ -79,6 +79,9 @@ interface SettingsState {
   currentTab: Tab
   setCurrentTab: (tab: Tab) => void
 
+  currentWorkspace: string
+  setCurrentWorkspace: (ws: string) => void
+
   // Search label dropdown refresh trigger (non-persistent, runtime only)
   searchLabelDropdownRefreshTrigger: number
   triggerSearchLabelDropdownRefresh: () => void
@@ -117,6 +120,7 @@ const useSettingsStoreBase = create<SettingsState>()(
       currentTab: 'documents',
       showFileName: false,
       documentsPageSize: 10,
+      currentWorkspace: '',
 
       retrievalHistory: [],
       userPromptHistory: [],
@@ -186,6 +190,8 @@ const useSettingsStoreBase = create<SettingsState>()(
 
       setCurrentTab: (tab: Tab) => set({ currentTab: tab }),
 
+      setCurrentWorkspace: (ws: string) => set({ currentWorkspace: ws }),
+
       setRetrievalHistory: (history: Message[]) => set({ retrievalHistory: history }),
 
       updateQuerySettings: (settings: Partial<QueryRequest>) => {
@@ -238,7 +244,7 @@ const useSettingsStoreBase = create<SettingsState>()(
     {
       name: 'settings-storage',
       storage: createJSONStorage(() => localStorage),
-      version: 19,
+      version: 20,
       migrate: (state: any, version: number) => {
         if (version < 2) {
           state.showEdgeLabel = false
@@ -340,6 +346,9 @@ const useSettingsStoreBase = create<SettingsState>()(
           if (state.querySettings) {
             delete state.querySettings.response_type
           }
+        }
+        if (version < 20) {
+          state.currentWorkspace = ''
         }
         return state
       }

@@ -94,8 +94,8 @@ def _make_mock_rag() -> SimpleNamespace:
 
 def _build_client(rag: SimpleNamespace) -> TestClient:
     app = FastAPI()
-    app.include_router(create_graph_routes(rag, api_key=_API_KEY))
-    app.include_router(create_document_routes(rag, SimpleNamespace(), api_key=_API_KEY))
+    app.include_router(create_graph_routes(lambda req: rag, api_key=_API_KEY))
+    app.include_router(create_document_routes(lambda req: rag, lambda req: SimpleNamespace(), api_key=_API_KEY))
     return TestClient(app)
 
 

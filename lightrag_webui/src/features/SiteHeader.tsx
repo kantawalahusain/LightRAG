@@ -1,7 +1,15 @@
+import { useState, useEffect } from 'react'
 import Button from '@/components/ui/Button'
 import { SiteInfo, webuiPrefix } from '@/lib/constants'
 import AppSettings from '@/components/AppSettings'
 import { TabsList, TabsTrigger } from '@/components/ui/Tabs'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/Select'
 import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/state'
 import { cn } from '@/lib/utils'
@@ -10,6 +18,7 @@ import { navigationService } from '@/services/navigation'
 import { ZapIcon, LogOutIcon } from 'lucide-react'
 import GithubIcon from '@/components/icons/GithubIcon'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/Tooltip'
+import { getWorkspaces } from '@/api/lightrag'
 
 interface NavigationTabProps {
   value: string
@@ -52,6 +61,50 @@ function TabsNavigation() {
         </NavigationTab>
       </TabsList>
     </div>
+  )
+}
+
+function WorkspaceSelector() {
+  const currentWorkspace = useSettingsStore.use.currentWorkspace()
+  const setCurrentWorkspace = useSettingsStore.use.setCurrentWorkspace()
+  const [workspaces, setWorkspaces] = useState<string[]>(['default'])
+
+  useEffect(() => {
+    getWorkspaces()
+      .then((ws) => {
+        setWorkspaces(ws)
+        // If persisted workspace was deleted from server, reset to default
+        if (currentWorkspace && !ws.includes(currentWorkspace)) {
+          setCurrentWorkspace('')
+        }
+      })
+      .catch(() => {
+        // API unavailable — fall back to default only (AC 5)
+        setWorkspaces(['default'])
+      })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const handleChange = (value: string) => {
+    setCurrentWorkspace(value === 'default' ? '' : value)
+  }
+
+  // Map empty string (default workspace) to the "default" display entry
+  const displayValue = currentWorkspace === '' ? 'default' : currentWorkspace
+
+  return (
+    <Select value={displayValue} onValueChange={handleChange}>
+      <SelectTrigger className="ml-2 h-7 w-auto min-w-[80px] border-0 bg-transparent px-2 text-xs focus:ring-0 focus:ring-offset-0">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {workspaces.map((ws) => (
+          <SelectItem key={ws} value={ws} className="text-xs">
+            {ws}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
@@ -99,6 +152,7 @@ export default function SiteHeader() {
             </TooltipProvider>
           </div>
         )}
+        <WorkspaceSelector />
       </div>
 
       <div className="flex h-10 flex-1 items-center justify-center">

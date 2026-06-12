@@ -88,6 +88,8 @@ memory-bank
 
 # Google Jules
 .jules/
+_bmad/
+_bmad-output/
 
 # native_parser/docx CLI output (audit JSONL + image dir)
 /parse_output/

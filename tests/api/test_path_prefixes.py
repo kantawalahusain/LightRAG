@@ -84,7 +84,7 @@ class TestRootPathConfiguration:
 
     def test_root_path_set_when_prefix_provided(self, mock_args_api_prefix):
         """Test app.root_path reflects api_prefix."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -93,7 +93,7 @@ class TestRootPathConfiguration:
 
     def test_root_path_none_when_no_prefix(self, mock_args_no_prefix):
         """Test app.root_path is not set when no prefix is configured."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -112,7 +112,7 @@ class TestRoutesAtNaturalPaths:
         FastAPI injects root_path into the ASGI scope, and Starlette strips
         it from the path before matching. So /test-api/docs and /docs both work.
         """
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -135,7 +135,7 @@ class TestRoutesAtNaturalPaths:
 
     def test_document_routes_at_natural_path(self, mock_args_api_prefix):
         """Test document routes are at /documents/ (their router-level prefix)."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -154,7 +154,7 @@ class TestRoutesAtNaturalPaths:
 
     def test_routes_accessible_at_root_no_prefix(self, mock_args_no_prefix):
         """Test routes are at root when no prefix is set (default)."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -179,7 +179,7 @@ class TestOpenAPISpecIntegration:
 
     def test_openapi_spec_has_servers_url_with_prefix(self, mock_args_api_prefix):
         """Test OpenAPI spec servers URL includes the prefix via root_path."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -202,7 +202,7 @@ class TestOpenAPISpecIntegration:
 
     def test_openapi_spec_no_servers_without_prefix(self, mock_args_no_prefix):
         """Test OpenAPI spec has no servers entry when no root_path."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -218,7 +218,7 @@ class TestOpenAPISpecIntegration:
 
     def test_openapi_spec_paths_at_natural_paths(self, mock_args_api_prefix):
         """Test OpenAPI spec paths are at natural paths (not prefixed)."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -246,7 +246,7 @@ class TestWebUIPrefixIntegration:
     def test_webui_at_prefixed_path(self, mock_args_api_prefix):
         """With root_path="/test-api" the WebUI lives at /test-api/webui/
         because FastAPI injects root_path into the ASGI scope."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -258,7 +258,7 @@ class TestWebUIPrefixIntegration:
 
     def test_webui_without_api_prefix(self, mock_args_no_prefix):
         """Without an API prefix the WebUI is served at /webui/."""
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             from lightrag.api.lightrag_server import create_app
 
@@ -301,7 +301,7 @@ class TestPathNormalization:
             from lightrag.api.lightrag_server import create_app
 
             args = parse_args()
-            with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+            with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
                 mock_rag.return_value = MagicMock()
                 return create_app(args)
         finally:
@@ -373,7 +373,7 @@ class TestRuntimeConfigInjection:
         )
 
         args = parse_args()
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             return create_app(args)
 
@@ -535,7 +535,7 @@ class TestUvicornRootPathSemantics:
             from lightrag.api.lightrag_server import create_app
 
             args = parse_args()
-            with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+            with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
                 mock_rag.return_value = MagicMock()
                 return create_app(args)
         finally:
@@ -626,7 +626,7 @@ class TestUvicornRootPathSemantics:
         monkeypatch.setattr(lightrag_server, "configure_logging", lambda: None)
         monkeypatch.setattr(lightrag_server, "update_uvicorn_mode_config", lambda: None)
         monkeypatch.setattr(lightrag_server, "display_splash_screen", lambda *_: None)
-        with patch("lightrag.api.lightrag_server.LightRAG") as mock_rag:
+        with patch("lightrag.api.workspace_manager.LightRAG") as mock_rag:
             mock_rag.return_value = MagicMock()
             # Re-parse args under the patched env so global_args picks up the prefix.
             from lightrag.api.config import parse_args, global_args as _ga
