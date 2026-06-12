@@ -1,4 +1,5 @@
 import { searchHistoryMaxItems, searchHistoryVersion } from '@/lib/constants'
+import { useSettingsStore } from '@/stores/settings'
 
 /**
  * SearchHistoryManager - Manages search history persistence in localStorage
@@ -23,7 +24,11 @@ export interface SearchHistoryData {
 }
 
 export class SearchHistoryManager {
-  private static readonly STORAGE_KEY = 'lightrag_search_history'
+  // Labels are workspace-specific, so history is stored per workspace
+  private static get STORAGE_KEY(): string {
+    const ws = useSettingsStore.getState().currentWorkspace || 'default'
+    return `lightrag_search_history_${ws}`
+  }
   private static readonly MAX_HISTORY = searchHistoryMaxItems
   private static readonly VERSION = searchHistoryVersion
 

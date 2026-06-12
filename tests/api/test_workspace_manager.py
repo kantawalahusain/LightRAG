@@ -467,6 +467,73 @@ class TestDeleteWorkspace:
         assert "alpha" not in mgr._doc_managers
         assert "alpha" not in mgr._registry
 
+    @pytest.mark.asyncio
+    async def test_delete_drops_data_before_finalizing_storages(self, tmp_path):
+        """drop() must run before finalize_storages(): finalize releases the
+        backend clients (Mongo/PG/FalkorDB) that drop() needs, so the reverse
+        order deletes the registry entry but leaves all data behind."""
+        args = _make_args(tmp_path)
+        mgr = _make_manager(args, registry=["alpha"])
+        mock_rag = _mock_rag()
+        call_order = []
+        for attr in [
+            "full_docs", "text_chunks", "full_entities", "full_relations",
+            "entity_chunks", "relation_chunks", "entities_vdb", "relationships_vdb",
+            "chunks_vdb", "chunk_entity_relation_graph", "llm_response_cache", "doc_status",
+        ]:
+            getattr(mock_rag, attr).drop = AsyncMock(
+                side_effect=lambda a=attr: call_order.append(f"drop:{a}")
+            )
+        mock_rag.finalize_storages = AsyncMock(
+            side_effect=lambda: call_order.append("finalize")
+        )
+        mgr._instances["alpha"] = mock_rag
+        mgr._doc_managers["alpha"] = MagicMock()
+
+        with patch(
+            "lightrag.api.workspace_manager.get_namespace_data",
+            new=AsyncMock(return_value={"busy": False}),
+        ), patch(
+            "lightrag.api.workspace_manager.get_namespace_lock",
+            new=MagicMock(return_value=asyncio.Lock()),
+        ):
+            await mgr.delete_workspace("alpha")
+
+        assert call_order[-1] == "finalize"
+        assert len(call_order) == 13  # 12 drops, then finalize
+        assert "alpha" not in mgr._registry
+
+    @pytest.mark.asyncio
+    async def test_delete_drop_failure_keeps_workspace_for_retry(self, tmp_path):
+        """A failed drop() must surface as a 500 and keep the workspace
+        registered (error state) instead of silently leaving data behind."""
+        args = _make_args(tmp_path)
+        mgr = _make_manager(args, registry=["alpha"])
+        mock_rag = _mock_rag()
+        mock_rag.chunks_vdb.drop = AsyncMock(side_effect=RuntimeError("db gone"))
+        # Backends may also report failure via a status dict instead of raising
+        mock_rag.doc_status.drop = AsyncMock(
+            return_value={"status": "error", "message": "boom"}
+        )
+        mgr._instances["alpha"] = mock_rag
+        mgr._doc_managers["alpha"] = MagicMock()
+
+        with patch(
+            "lightrag.api.workspace_manager.get_namespace_data",
+            new=AsyncMock(return_value={"busy": False}),
+        ), patch(
+            "lightrag.api.workspace_manager.get_namespace_lock",
+            new=MagicMock(return_value=asyncio.Lock()),
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                await mgr.delete_workspace("alpha")
+
+        assert exc_info.value.status_code == 500
+        assert "alpha" in mgr._registry
+        assert "alpha" in mgr._error_workspaces
+        # clients are still released even when a drop fails
+        mock_rag.finalize_storages.assert_awaited_once()
+
 
 # ---------------------------------------------------------------------------
 # finalize_all (AC: 1)

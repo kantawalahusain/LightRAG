@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import Button from '@/components/ui/Button'
 import { SiteInfo, webuiPrefix } from '@/lib/constants'
 import AppSettings from '@/components/AppSettings'
@@ -66,34 +66,50 @@ function TabsNavigation() {
 
 function WorkspaceSelector() {
   const currentWorkspace = useSettingsStore.use.currentWorkspace()
-  const setCurrentWorkspace = useSettingsStore.use.setCurrentWorkspace()
   const [workspaces, setWorkspaces] = useState<string[]>(['default'])
 
-  useEffect(() => {
+  const refreshWorkspaces = useCallback(() => {
     getWorkspaces()
       .then((ws) => {
         setWorkspaces(ws)
         // If persisted workspace was deleted from server, reset to default
         if (currentWorkspace && !ws.includes(currentWorkspace)) {
-          setCurrentWorkspace('')
+          useSettingsStore.getState().switchWorkspace('')
+          window.location.reload()
         }
       })
       .catch(() => {
         // API unavailable — fall back to default only (AC 5)
         setWorkspaces(['default'])
       })
+  }, [currentWorkspace])
+
+  useEffect(() => {
+    refreshWorkspaces()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleChange = (value: string) => {
-    setCurrentWorkspace(value === 'default' ? '' : value)
+    const ws = value === 'default' ? '' : value
+    if (ws === currentWorkspace) return
+    useSettingsStore.getState().switchWorkspace(ws)
+    // Graph and document state live in stores and refs that don't react to
+    // workspace changes; a full reload is the only reliable clean slate.
+    window.location.reload()
   }
 
   // Map empty string (default workspace) to the "default" display entry
   const displayValue = currentWorkspace === '' ? 'default' : currentWorkspace
 
   return (
-    <Select value={displayValue} onValueChange={handleChange}>
+    <Select
+      value={displayValue}
+      onValueChange={handleChange}
+      onOpenChange={(open) => {
+        // Pick up workspaces added since the page loaded
+        if (open) refreshWorkspaces()
+      }}
+    >
       <SelectTrigger className="ml-2 h-7 w-auto min-w-[80px] border-0 bg-transparent px-2 text-xs focus:ring-0 focus:ring-offset-0">
         <SelectValue />
       </SelectTrigger>

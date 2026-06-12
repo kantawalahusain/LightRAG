@@ -82,6 +82,11 @@ interface SettingsState {
   currentWorkspace: string
   setCurrentWorkspace: (ws: string) => void
 
+  // Chat histories stashed per workspace; retrievalHistory always holds the
+  // current workspace's chat
+  retrievalHistoryByWorkspace: Record<string, Message[]>
+  switchWorkspace: (ws: string) => void
+
   // Search label dropdown refresh trigger (non-persistent, runtime only)
   searchLabelDropdownRefreshTrigger: number
   triggerSearchLabelDropdownRefresh: () => void
@@ -123,6 +128,7 @@ const useSettingsStoreBase = create<SettingsState>()(
       currentWorkspace: '',
 
       retrievalHistory: [],
+      retrievalHistoryByWorkspace: {},
       userPromptHistory: [],
 
       querySettings: {
@@ -192,6 +198,23 @@ const useSettingsStoreBase = create<SettingsState>()(
 
       setCurrentWorkspace: (ws: string) => set({ currentWorkspace: ws }),
 
+      switchWorkspace: (ws: string) =>
+        set((state) => {
+          if (ws === state.currentWorkspace) return state
+          // '' and 'default' are the same workspace; normalize the stash key
+          const histories = {
+            ...state.retrievalHistoryByWorkspace,
+            [state.currentWorkspace || 'default']: state.retrievalHistory
+          }
+          return {
+            currentWorkspace: ws,
+            retrievalHistoryByWorkspace: histories,
+            retrievalHistory: histories[ws || 'default'] ?? [],
+            // Graph labels are workspace-specific; restart from the catch-all
+            queryLabel: defaultQueryLabel
+          }
+        }),
+
       setRetrievalHistory: (history: Message[]) => set({ retrievalHistory: history }),
 
       updateQuerySettings: (settings: Partial<QueryRequest>) => {
@@ -244,7 +267,7 @@ const useSettingsStoreBase = create<SettingsState>()(
     {
       name: 'settings-storage',
       storage: createJSONStorage(() => localStorage),
-      version: 20,
+      version: 21,
       migrate: (state: any, version: number) => {
         if (version < 2) {
           state.showEdgeLabel = false
@@ -349,6 +372,9 @@ const useSettingsStoreBase = create<SettingsState>()(
         }
         if (version < 20) {
           state.currentWorkspace = ''
+        }
+        if (version < 21) {
+          state.retrievalHistoryByWorkspace = {}
         }
         return state
       }

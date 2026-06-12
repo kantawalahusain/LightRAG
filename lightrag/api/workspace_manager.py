@@ -316,12 +316,15 @@ class WorkspaceManager:
                 teardown_ok = True
 
                 if rag is not None:
+                    # Drop data BEFORE finalizing: finalize_storages() releases the
+                    # backend clients (Mongo/PG/FalkorDB) that drop() needs, so the
+                    # reverse order silently left all workspace data behind.
+                    teardown_ok = await self._drop_all_storages(rag)
                     try:
                         await rag.finalize_storages()
                     except Exception as e:
                         teardown_ok = False
                         logger.warning(f"finalize_storages() failed for workspace '{name}': {e}")
-                    await self._drop_all_storages(rag)
 
                 if not teardown_ok:
                     # P11: remove from live serving but keep in registry so operators can retry.
@@ -331,8 +334,10 @@ class WorkspaceManager:
                     raise HTTPException(
                         status_code=500,
                         detail=(
-                            f"Workspace '{name}' storage finalization failed. "
-                            f"It remains registered. Retry DELETE /workspaces/{name}."
+                            f"Workspace '{name}' storage teardown failed; its data may "
+                            f"not have been fully removed. It remains registered. "
+                            f"POST /workspaces/{name}/reinit, then retry DELETE "
+                            f"/workspaces/{name}."
                         ),
                     )
 
@@ -358,7 +363,15 @@ class WorkspaceManager:
         # to avoid a use-after-delete resurrection race.
         self._locks.pop(name, None)
 
-    async def _drop_all_storages(self, rag: LightRAG) -> None:
+    async def _drop_all_storages(self, rag: LightRAG) -> bool:
+        """Drop persisted data for every storage of a workspace.
+
+        Must run BEFORE finalize_storages(): finalize releases the backend
+        clients that drop() needs. Returns True only if every drop succeeded;
+        backends report failure either by raising or by returning
+        {"status": "error", ...}.
+        """
+        all_ok = True
         for storage in [
             rag.full_docs,
             rag.text_chunks,
@@ -375,9 +388,17 @@ class WorkspaceManager:
         ]:
             if storage:
                 try:
-                    await storage.drop()
+                    result = await storage.drop()
                 except Exception as e:
+                    all_ok = False
                     logger.warning(f"drop() failed for {storage}: {e}")
+                    continue
+                if isinstance(result, dict) and result.get("status") == "error":
+                    all_ok = False
+                    logger.warning(
+                        f"drop() failed for {storage}: {result.get('message')}"
+                    )
+        return all_ok
 
     # ------------------------------------------------------------------
     # Lifespan shutdown
