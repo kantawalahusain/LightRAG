@@ -14,10 +14,11 @@ from tenacity import (
 )
 
 import logging
-from ..utils import logger
+from ..utils import logger, validate_workspace
 from ..base import BaseGraphStorage
 from ..types import KnowledgeGraph, KnowledgeGraphNode, KnowledgeGraphEdge
 from ..constants import GRAPH_FIELD_SEP
+from .shared_storage import get_data_init_lock
 import pipmaster as pm
 
 if not pm.is_installed("falkordb"):
@@ -40,6 +41,26 @@ config.read("config.ini", "utf-8")
 # Set falkordb logger level to ERROR to suppress warning logs
 logging.getLogger("falkordb").setLevel(logging.ERROR)
 
+# Only transient transport failures are worth retrying. ResponseError
+# (Cypher/semantic errors) is deliberately excluded — retrying it just delays
+# the inevitable and the backoff masks the real failure. reraise=True keeps
+# the original exception type visible to callers instead of tenacity.RetryError.
+RETRY_EXCEPTIONS = (
+    redis.exceptions.ConnectionError,
+    redis.exceptions.TimeoutError,
+    ConnectionResetError,
+)
+
+READ_RETRY = retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=4, max=10),
+    retry=retry_if_exception_type(RETRY_EXCEPTIONS),
+    reraise=True,
+)
+
+# Same policy; the separate name documents intent at the call sites
+WRITE_RETRY = READ_RETRY
+
 
 @final
 @dataclass
@@ -50,79 +71,99 @@ class FalkorDBStorage(BaseGraphStorage):
         if falkordb_workspace and falkordb_workspace.strip():
             workspace = falkordb_workspace
 
+        # Default to 'base' when both arg and env are empty
+        if not workspace or not str(workspace).strip():
+            workspace = "base"
+
         super().__init__(
             namespace=namespace,
-            workspace=workspace or "",
+            workspace=workspace,
             global_config=global_config,
             embedding_func=embedding_func,
         )
+        validate_workspace(self.workspace)
         self._db = None
         self._graph = None
         self._executor = ThreadPoolExecutor(max_workers=4)
 
     def _get_workspace_label(self) -> str:
-        """Get workspace label, return 'base' for compatibility when workspace is empty"""
-        workspace = getattr(self, "workspace", None)
-        return workspace if workspace else "base"
+        """Return sanitized workspace label safe for use inside backticks in Cypher.
+
+        Escapes backticks by doubling them to prevent Cypher injection via the
+        LIGHTRAG-WORKSPACE header. The returned value is intended to be used
+        inside backticks (e.g. MATCH (n:`{label}`)).
+        """
+        workspace = (getattr(self, "workspace", None) or "").strip()
+        if not workspace:
+            return "base"
+        return workspace.replace("`", "``")
 
     async def initialize(self):
-        HOST = os.environ.get(
-            "FALKORDB_HOST", config.get("falkordb", "host", fallback="localhost")
-        )
-        PORT = int(
-            os.environ.get(
-                "FALKORDB_PORT", config.get("falkordb", "port", fallback=6379)
+        # Serialize first-time setup across workers so concurrent index
+        # creation doesn't race (parity with neo4j/memgraph)
+        async with get_data_init_lock():
+            HOST = os.environ.get(
+                "FALKORDB_HOST", config.get("falkordb", "host", fallback="localhost")
             )
-        )
-        PASSWORD = os.environ.get(
-            "FALKORDB_PASSWORD", config.get("falkordb", "password", fallback=None)
-        )
-        USERNAME = os.environ.get(
-            "FALKORDB_USERNAME", config.get("falkordb", "username", fallback=None)
-        )
-        GRAPH_NAME = os.environ.get(
-            "FALKORDB_GRAPH_NAME",
-            config.get(
-                "falkordb",
-                "graph_name",
-                fallback=re.sub(r"[^a-zA-Z0-9-]", "-", self.namespace),
-            ),
-        )
-
-        try:
-            # Create FalkorDB connection
-            self._db = falkordb.FalkorDB(
-                host=HOST,
-                port=PORT,
-                password=PASSWORD,
-                username=USERNAME,
+            PORT = int(
+                os.environ.get(
+                    "FALKORDB_PORT", config.get("falkordb", "port", fallback=6379)
+                )
+            )
+            PASSWORD = os.environ.get(
+                "FALKORDB_PASSWORD", config.get("falkordb", "password", fallback=None)
+            )
+            USERNAME = os.environ.get(
+                "FALKORDB_USERNAME", config.get("falkordb", "username", fallback=None)
+            )
+            GRAPH_NAME = os.environ.get(
+                "FALKORDB_GRAPH_NAME",
+                config.get(
+                    "falkordb",
+                    "graph_name",
+                    fallback=re.sub(r"[^a-zA-Z0-9-]", "-", self.namespace),
+                ),
             )
 
-            # Select the graph (creates if doesn't exist)
-            self._graph = self._db.select_graph(GRAPH_NAME)
-
-            # Test connection with a simple query
-            await self._run_query("RETURN 1")
-
-            # Create index for workspace nodes on entity_id if it doesn't exist
-            workspace_label = self._get_workspace_label()
             try:
-                index_query = (
-                    f"CREATE INDEX FOR (n:`{workspace_label}`) ON (n.entity_id)"
+                # Create FalkorDB connection
+                self._db = falkordb.FalkorDB(
+                    host=HOST,
+                    port=PORT,
+                    password=PASSWORD,
+                    username=USERNAME,
                 )
-                await self._run_query(index_query)
+
+                # Select the graph (creates if doesn't exist)
+                self._graph = self._db.select_graph(GRAPH_NAME)
+
+                # Test connection with a simple query
+                await self._run_query("RETURN 1")
+
+                # Create index for workspace nodes on entity_id if it doesn't exist
+                workspace_label = self._get_workspace_label()
+                try:
+                    index_query = (
+                        f"CREATE INDEX FOR (n:`{workspace_label}`) ON (n.entity_id)"
+                    )
+                    await self._run_query(index_query)
+                    logger.info(
+                        f"Created index for {workspace_label} nodes on entity_id in FalkorDB"
+                    )
+                except Exception as e:
+                    # FalkorDB has no CREATE INDEX IF NOT EXISTS; an existing
+                    # index raises ResponseError, which is expected here
+                    logger.warning(
+                        f"Index creation may have failed or already exists: {e}"
+                    )
+
                 logger.info(
-                    f"Created index for {workspace_label} nodes on entity_id in FalkorDB"
+                    f"Connected to FalkorDB at {HOST}:{PORT}, graph: {GRAPH_NAME}"
                 )
+
             except Exception as e:
-                # Index may already exist, which is not an error
-                logger.debug(f"Index creation may have failed or already exists: {e}")
-
-            logger.info(f"Connected to FalkorDB at {HOST}:{PORT}, graph: {GRAPH_NAME}")
-
-        except Exception as e:
-            logger.error(f"Failed to connect to FalkorDB at {HOST}:{PORT}: {e}")
-            raise
+                logger.error(f"Failed to connect to FalkorDB at {HOST}:{PORT}: {e}")
+                raise
 
     async def finalize(self):
         """Close the FalkorDB connection and release all resources"""
@@ -140,7 +181,11 @@ class FalkorDBStorage(BaseGraphStorage):
 
     async def _run_query(self, query: str, params: dict = None):
         """Run a query asynchronously using thread pool"""
-        loop = asyncio.get_event_loop()
+        if self._graph is None:
+            raise RuntimeError(
+                "FalkorDBStorage is not initialized. Call 'await initialize()' first."
+            )
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             self._executor, lambda: self._graph.query(query, params or {})
         )
@@ -149,6 +194,7 @@ class FalkorDBStorage(BaseGraphStorage):
         # FalkorDB handles persistence automatically
         pass
 
+    @READ_RETRY
     async def has_node(self, node_id: str) -> bool:
         """
         Check if a node with the given label exists in the database
@@ -172,6 +218,7 @@ class FalkorDBStorage(BaseGraphStorage):
             logger.error(f"Error checking node existence for {node_id}: {str(e)}")
             raise
 
+    @READ_RETRY
     async def has_edge(self, source_node_id: str, target_node_id: str) -> bool:
         """
         Check if an edge exists between two nodes
@@ -207,6 +254,7 @@ class FalkorDBStorage(BaseGraphStorage):
             )
             raise
 
+    @READ_RETRY
     async def get_node(self, node_id: str) -> dict[str, str] | None:
         """Get node by its label identifier, return only node properties
 
@@ -236,6 +284,7 @@ class FalkorDBStorage(BaseGraphStorage):
             logger.error(f"Error getting node for {node_id}: {str(e)}")
             raise
 
+    @READ_RETRY
     async def get_nodes_batch(self, node_ids: list[str]) -> dict[str, dict]:
         """
         Retrieve multiple nodes in one query using UNWIND.
@@ -264,6 +313,7 @@ class FalkorDBStorage(BaseGraphStorage):
 
         return nodes
 
+    @READ_RETRY
     async def node_degree(self, node_id: str) -> int:
         """Get the degree (number of relationships) of a node with the given label.
         If multiple nodes have the same label, returns the degree of the first node.
@@ -298,6 +348,7 @@ class FalkorDBStorage(BaseGraphStorage):
             logger.error(f"Error getting node degree for {node_id}: {str(e)}")
             raise
 
+    @READ_RETRY
     async def node_degrees_batch(self, node_ids: list[str]) -> dict[str, int]:
         """
         Retrieve the degree for multiple nodes in a single query using UNWIND.
@@ -352,6 +403,7 @@ class FalkorDBStorage(BaseGraphStorage):
         degrees = int(src_degree) + int(trg_degree)
         return degrees
 
+    @READ_RETRY
     async def edge_degrees_batch(
         self, edge_pairs: list[tuple[str, str]]
     ) -> dict[tuple[str, str], int]:
@@ -378,6 +430,7 @@ class FalkorDBStorage(BaseGraphStorage):
             edge_degrees[(src, tgt)] = degrees.get(src, 0) + degrees.get(tgt, 0)
         return edge_degrees
 
+    @READ_RETRY
     async def get_edge(
         self, source_node_id: str, target_node_id: str
     ) -> dict[str, str] | None:
@@ -437,6 +490,7 @@ class FalkorDBStorage(BaseGraphStorage):
             )
             raise
 
+    @READ_RETRY
     async def get_edges_batch(
         self, pairs: list[dict[str, str]]
     ) -> dict[tuple[str, str], dict]:
@@ -491,6 +545,7 @@ class FalkorDBStorage(BaseGraphStorage):
 
         return edges_dict
 
+    @READ_RETRY
     async def get_node_edges(self, source_node_id: str) -> list[tuple[str, str]] | None:
         """Retrieves all edges (relationships) for a particular node identified by its label.
 
@@ -534,6 +589,7 @@ class FalkorDBStorage(BaseGraphStorage):
             logger.error(f"Error in get_node_edges for {source_node_id}: {str(e)}")
             raise
 
+    @READ_RETRY
     async def get_nodes_edges_batch(
         self, node_ids: list[str]
     ) -> dict[str, list[tuple[str, str]]]:
@@ -634,11 +690,7 @@ class FalkorDBStorage(BaseGraphStorage):
 
         return edges
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-        retry=retry_if_exception_type((redis.exceptions.RedisError, Exception)),
-    )
+    @WRITE_RETRY
     async def upsert_node(self, node_id: str, node_data: dict[str, str]) -> None:
         """
         Upsert a node in the FalkorDB database.
@@ -668,11 +720,7 @@ class FalkorDBStorage(BaseGraphStorage):
             logger.error(f"Error during upsert: {str(e)}")
             raise
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-        retry=retry_if_exception_type((redis.exceptions.RedisError, Exception)),
-    )
+    @WRITE_RETRY
     async def upsert_edge(
         self, source_node_id: str, target_node_id: str, edge_data: dict[str, str]
     ) -> None:
@@ -744,6 +792,16 @@ class FalkorDBStorage(BaseGraphStorage):
 
         try:
             if node_label == "*":
+                # Accurate truncation flag requires the real total, not a
+                # len(nodes) >= max_nodes heuristic
+                count_result = await self._run_query(
+                    f"MATCH (n:`{workspace_label}`) RETURN count(n)"
+                )
+                total_nodes = (
+                    count_result.result_set[0][0] if count_result.result_set else 0
+                )
+                result.is_truncated = total_nodes > max_nodes
+
                 # Get all nodes with highest degree
                 query = f"""
                 MATCH (n:`{workspace_label}`)
@@ -760,16 +818,22 @@ class FalkorDBStorage(BaseGraphStorage):
                 """
                 graph_result = await self._run_query(query, {"max_nodes": max_nodes})
             else:
-                # Get subgraph starting from specific node
-                # Simple BFS implementation since FalkorDB might not have APOC
+                # BFS from the start node. Nodes are truncated to max_nodes,
+                # so relationships MUST be recomputed among the kept node set —
+                # returning all path relationships would reference nodes that
+                # were sliced off, which the WebUI cannot render.
                 query = f"""
-                MATCH path = (start:`{workspace_label}` {{entity_id: $entity_id}})-[*0..{max_depth}]-(connected)
-                WITH nodes(path) AS path_nodes, relationships(path) AS path_rels
+                MATCH path = (start:`{workspace_label}` {{entity_id: $entity_id}})-[*0..{max_depth}]-(connected:`{workspace_label}`)
+                WITH nodes(path) AS path_nodes
                 UNWIND path_nodes AS node
-                WITH collect(DISTINCT node) AS all_nodes, path_rels
-                UNWIND path_rels AS rel
-                WITH all_nodes, collect(DISTINCT rel) AS all_rels
-                RETURN all_nodes[0..{max_nodes}] AS filtered_nodes, all_rels AS relationships
+                WITH collect(DISTINCT node) AS all_nodes
+                WITH all_nodes, size(all_nodes) AS total_nodes
+                WITH all_nodes[0..{max_nodes}] AS kept_nodes, total_nodes
+                UNWIND kept_nodes AS node
+                OPTIONAL MATCH (node)-[rel]-(neighbor)
+                WHERE neighbor IN kept_nodes
+                WITH kept_nodes, total_nodes, collect(DISTINCT rel) AS relationships
+                RETURN kept_nodes AS filtered_nodes, relationships, total_nodes
                 """
                 graph_result = await self._run_query(query, {"entity_id": node_label})
 
@@ -778,13 +842,18 @@ class FalkorDBStorage(BaseGraphStorage):
                 nodes_list = record[0] if record[0] else []
                 relationships_list = record[1] if record[1] else []
 
-                # Check if truncated
-                if len(nodes_list) >= max_nodes:
-                    result.is_truncated = True
+                if node_label != "*":
+                    # The BFS query always returns total_nodes as the 3rd column;
+                    # index it directly so a malformed record fails loud (→ raise
+                    # → HTTP 500) instead of silently masking truncation.
+                    total_nodes = record[2]
+                    result.is_truncated = total_nodes > max_nodes
 
                 # Handle nodes
                 for node in nodes_list:
-                    node_id = str(id(node))  # Use internal node ID
+                    # node.id is FalkorDB's internal node ID — must match the
+                    # rel.src_node/rel.dest_node IDs used for edge endpoints
+                    node_id = str(node.id)
                     if node_id not in seen_nodes:
                         result.nodes.append(
                             KnowledgeGraphNode(
@@ -797,7 +866,7 @@ class FalkorDBStorage(BaseGraphStorage):
 
                 # Handle relationships
                 for rel in relationships_list:
-                    edge_id = str(id(rel))  # Use internal relationship ID
+                    edge_id = str(rel.id)  # FalkorDB's internal relationship ID
                     if edge_id not in seen_edges:
                         # Get start and end node IDs
                         start_node_id = str(rel.src_node)
@@ -819,9 +888,10 @@ class FalkorDBStorage(BaseGraphStorage):
                 )
 
         except Exception as e:
+            # Surface the failure (route turns it into HTTP 500) — a silently
+            # empty graph hides backend outages from operators
             logger.error(f"Error in get_knowledge_graph: {str(e)}")
-            # Return empty graph on error
-            pass
+            raise
 
         return result
 
@@ -847,11 +917,7 @@ class FalkorDBStorage(BaseGraphStorage):
 
         return labels
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-        retry=retry_if_exception_type((redis.exceptions.RedisError, Exception)),
-    )
+    @WRITE_RETRY
     async def delete_node(self, node_id: str) -> None:
         """Delete a node with the specified label
 
@@ -870,11 +936,6 @@ class FalkorDBStorage(BaseGraphStorage):
             logger.error(f"Error during node deletion: {str(e)}")
             raise
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-        retry=retry_if_exception_type((redis.exceptions.RedisError, Exception)),
-    )
     async def remove_nodes(self, nodes: list[str]):
         """Delete multiple nodes
 
@@ -884,11 +945,7 @@ class FalkorDBStorage(BaseGraphStorage):
         for node in nodes:
             await self.delete_node(node)
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-        retry=retry_if_exception_type((redis.exceptions.RedisError, Exception)),
-    )
+    @WRITE_RETRY
     async def remove_edges(self, edges: list[tuple[str, str]]):
         """Delete multiple edges
 

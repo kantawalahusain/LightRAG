@@ -124,6 +124,21 @@ const fetchGraph = async (label: string, maxDepth: number, maxNodes: number) => 
       node.size = 10
     }
 
+    // Drop edges whose endpoints are missing from the node list — graphology's
+    // addEdge throws on unknown nodes, which would abort the whole render
+    const danglingEdges = rawData.edges.filter(
+      (edge: any) => nodeIdMap[edge.source] === undefined || nodeIdMap[edge.target] === undefined
+    )
+    if (danglingEdges.length > 0) {
+      console.error(
+        `Skipping ${danglingEdges.length} edge(s) referencing missing nodes`,
+        danglingEdges.slice(0, 5)
+      )
+      rawData.edges = rawData.edges.filter(
+        (edge: any) => nodeIdMap[edge.source] !== undefined && nodeIdMap[edge.target] !== undefined
+      )
+    }
+
     for (let i = 0; i < rawData.edges.length; i++) {
       const edge = rawData.edges[i]
       edgeIdMap[edge.id] = i
