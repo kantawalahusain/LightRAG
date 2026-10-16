@@ -2232,7 +2232,7 @@ collect_observability_config() {
 
   secret_key="$(prompt_secret_until_valid_with_default "Langfuse secret key: " "${ENV_VALUES[LANGFUSE_SECRET_KEY]:-}" validate_api_key langfuse)"
   public_key="$(prompt_secret_until_valid_with_default "Langfuse public key: " "${ENV_VALUES[LANGFUSE_PUBLIC_KEY]:-}" validate_api_key langfuse)"
-  host="$(prompt_with_default "Langfuse host" "${ENV_VALUES[LANGFUSE_HOST]:-https://cloud.langfuse.com}")"
+  host="$(prompt_with_default "Langfuse host (self-hosted only)" "${ENV_VALUES[LANGFUSE_HOST]:-http://localhost:3000}")"
 
   if [[ -n "$secret_key" ]]; then
     ENV_VALUES["LANGFUSE_SECRET_KEY"]="$secret_key"

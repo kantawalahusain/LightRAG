@@ -39,36 +39,68 @@ from typing import Any, Union
 
 from dotenv import load_dotenv
 
-# Try to import Langfuse for LLM observability (optional)
-# Falls back to standard OpenAI client if not available
-# Langfuse requires proper configuration to work correctly
-LANGFUSE_ENABLED = False
-try:
-    # Check if required Langfuse environment variables are set
-    langfuse_public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
-    langfuse_secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
-
-    # Only enable Langfuse if both keys are configured
-    if langfuse_public_key and langfuse_secret_key:
-        from langfuse.openai import AsyncOpenAI  # type: ignore[import-untyped]
-
-        LANGFUSE_ENABLED = True
-        logger.info("Langfuse observability enabled for OpenAI client")
-    else:
-        from openai import AsyncOpenAI
-
-        logger.debug(
-            "Langfuse environment variables not configured, using standard OpenAI client"
-        )
-except ImportError:
-    from openai import AsyncOpenAI
-
-    logger.debug("Langfuse not available, using standard OpenAI client")
-
 # use the .env that is inside the current folder
 # allows to use different .env file for each lightrag instance
 # the OS environment variables take precedence over the .env file
 load_dotenv(dotenv_path=".env", override=False)
+
+# Try to import Langfuse for LLM observability (optional)
+# Falls back to standard OpenAI client if not available
+# Self-hosted Langfuse only: tracing stays disabled unless an explicit,
+# non-cloud host is configured, because the Langfuse SDK silently defaults
+# to https://cloud.langfuse.com when no host is set.
+LANGFUSE_ENABLED = False
+_LANGFUSE_CLOUD_HOST = "cloud.langfuse.com"
+
+langfuse_public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
+langfuse_secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
+# The SDK reads LANGFUSE_BASE_URL (preferred) or the deprecated LANGFUSE_HOST
+langfuse_host = (
+    os.environ.get("LANGFUSE_BASE_URL") or os.environ.get("LANGFUSE_HOST") or ""
+).strip()
+langfuse_trace_flag = os.environ.get("LANGFUSE_ENABLE_TRACE", "true").strip().lower()
+
+if langfuse_public_key and langfuse_secret_key:
+    if langfuse_trace_flag in ("false", "0", "no", "off"):
+        logger.info("Langfuse tracing disabled via LANGFUSE_ENABLE_TRACE")
+    elif not langfuse_host:
+        logger.warning(
+            "Langfuse keys are set but LANGFUSE_HOST/LANGFUSE_BASE_URL is not; "
+            "Langfuse tracing stays disabled because the SDK would default to "
+            f"https://{_LANGFUSE_CLOUD_HOST} (only self-hosted Langfuse is supported)"
+        )
+    elif _LANGFUSE_CLOUD_HOST in langfuse_host.lower():
+        logger.warning(
+            f"Langfuse host '{langfuse_host}' points to {_LANGFUSE_CLOUD_HOST}, "
+            "which is not permitted; Langfuse tracing stays disabled "
+            "(self-hosted instances only)"
+        )
+    else:
+        try:
+            from langfuse.openai import (  # type: ignore[import-untyped]
+                AsyncAzureOpenAI,
+                AsyncOpenAI,
+            )
+
+            LANGFUSE_ENABLED = True
+            logger.info(
+                "Langfuse observability enabled for OpenAI and Azure OpenAI "
+                f"clients (host: {langfuse_host})"
+            )
+        except ImportError as langfuse_import_error:
+            logger.warning(
+                "Langfuse keys are configured but the langfuse package could not "
+                f"be imported ({langfuse_import_error}); falling back to standard "
+                "OpenAI clients without tracing. "
+                "Install with: pip install lightrag-hku[observability]"
+            )
+else:
+    logger.debug(
+        "Langfuse environment variables not configured, using standard OpenAI client"
+    )
+
+if not LANGFUSE_ENABLED:
+    from openai import AsyncAzureOpenAI, AsyncOpenAI
 
 
 class InvalidResponseError(Exception):
@@ -160,8 +192,6 @@ def create_openai_async_client(
         An AsyncOpenAI or AsyncAzureOpenAI client instance.
     """
     if use_azure:
-        from openai import AsyncAzureOpenAI
-
         if not api_key:
             api_key = os.environ.get("AZURE_OPENAI_API_KEY") or os.environ.get(
                 "LLM_BINDING_API_KEY"

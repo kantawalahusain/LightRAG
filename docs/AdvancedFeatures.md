@@ -208,12 +208,14 @@ pip install -e ".[observability]"
 Add to `.env` file:
 
 ```
-## Langfuse Observability (Optional)
+## Langfuse Observability (Optional, self-hosted instances only)
 LANGFUSE_SECRET_KEY=""
 LANGFUSE_PUBLIC_KEY=""
-LANGFUSE_HOST="https://cloud.langfuse.com"  # or your self-hosted instance
-LANGFUSE_ENABLE_TRACE=true
+LANGFUSE_HOST="http://localhost:3000"  # your self-hosted instance (required)
+LANGFUSE_ENABLE_TRACE=true            # set to false to disable tracing
 ```
+
+Tracing activates only when both keys **and** a host are configured. Hosts pointing to `cloud.langfuse.com` are rejected and tracing stays disabled — only self-hosted Langfuse instances are supported, so no LLM data ever leaves your infrastructure. Set `LANGFUSE_ENABLE_TRACE=false` to disable tracing without removing the keys.
 
 ### Features
 
@@ -224,7 +226,7 @@ Once installed and configured, Langfuse automatically traces all OpenAI LLM call
 - **Evaluation**: Compare model outputs
 - **Monitoring**: Real-time alerting
 
-> **Note**: LightRAG currently only integrates OpenAI-compatible API calls with Langfuse. APIs such as Ollama, Azure, and AWS Bedrock are not yet supported for Langfuse observability.
+> **Note**: LightRAG currently integrates OpenAI-compatible API calls and Azure OpenAI calls with Langfuse. APIs such as Ollama and AWS Bedrock are not yet supported for Langfuse observability.
 
 ---
 
