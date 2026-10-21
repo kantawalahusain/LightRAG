@@ -4,6 +4,7 @@ import weakref
 import sys
 
 import asyncio
+import contextvars
 import bisect
 import html
 import csv
@@ -486,6 +487,8 @@ class TaskState:
     worker_started: bool = False
     cancellation_requested: bool = False
     cleanup_done: bool = False
+    # Caller's contextvars (incl. tracing context), applied when a worker runs the call.
+    context: contextvars.Context | None = None
 
 
 @dataclass
@@ -975,13 +978,17 @@ def priority_limit_async_func_call(
                             continue
 
                         try:
+                            # Run in the caller's context so tracing spans nest under its request.
+                            call = func(*args, **kwargs)
+                            if task_state.context is not None:
+                                call = task_state.context.run(asyncio.ensure_future, call)
                             # Execute function with timeout protection
                             if max_execution_timeout is not None:
                                 result = await asyncio.wait_for(
-                                    func(*args, **kwargs), timeout=max_execution_timeout
+                                    call, timeout=max_execution_timeout
                                 )
                             else:
-                                result = await func(*args, **kwargs)
+                                result = await call
 
                             # Set result if future is still valid
                             if not task_state.future.done():
@@ -1293,7 +1300,9 @@ def priority_limit_async_func_call(
 
             # Create task state
             task_state = TaskState(
-                future=future, start_time=asyncio.get_event_loop().time()
+                future=future,
+                start_time=asyncio.get_event_loop().time(),
+                context=contextvars.copy_context(),
             )
 
             try:

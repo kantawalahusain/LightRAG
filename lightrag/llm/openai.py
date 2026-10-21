@@ -122,6 +122,11 @@ class TransientBadRequestError(Exception):
     pass
 
 
+def _cached_prompt_tokens(usage: Any) -> int | None:
+    """Prompt tokens served from OpenAI's prompt cache, or None if not reported."""
+    return getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None)
+
+
 def _validate_openai_response_format(response_format: Any | None) -> None:
     """Reject typed structured-output helpers; only wire-format dicts are supported."""
     if response_format is None or isinstance(response_format, dict):
@@ -629,6 +634,7 @@ async def openai_complete_if_cache(
                             final_chunk_usage, "completion_tokens", 0
                         ),
                         "total_tokens": getattr(final_chunk_usage, "total_tokens", 0),
+                        "cached_tokens": _cached_prompt_tokens(final_chunk_usage),
                     }
                     token_tracker.add_usage(token_counts)
                     logger.debug(f"Streaming token usage (from API): {token_counts}")
@@ -791,6 +797,7 @@ async def openai_complete_if_cache(
                         response.usage, "completion_tokens", 0
                     ),
                     "total_tokens": getattr(response.usage, "total_tokens", 0),
+                    "cached_tokens": _cached_prompt_tokens(response.usage),
                 }
                 token_tracker.add_usage(token_counts)
 

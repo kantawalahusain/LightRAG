@@ -53,6 +53,7 @@ from lightrag.api.routers.document_routes import (
 )
 from lightrag.parser.plugins import load_third_party_parsers
 from lightrag.api.workspace_manager import WorkspaceManager
+from lightrag.api.trace_context import TraceContextMiddleware, tracing_available
 from lightrag.api.routers.workspace_routes import create_workspace_routes
 from lightrag.parser.routing import (
     parser_rules_from_env,
@@ -1389,6 +1390,10 @@ def create_app(args):
             "X-New-Token"
         ],  # Expose token renewal header for cross-origin requests
     )
+
+    # Continue the caller's W3C traceparent (needs OpenTelemetry, observability extra).
+    if tracing_available():
+        app.add_middleware(TraceContextMiddleware)
 
     # Create combined auth dependency for all endpoints
     combined_auth = get_combined_auth_dependency(api_key)

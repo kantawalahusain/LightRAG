@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from lightrag.base import QueryParam
 from lightrag.api.utils_api import get_combined_auth_dependency
+from lightrag.usage_tracking import track_request
 from lightrag.utils import logger
 from pydantic import BaseModel, Field, field_validator
 
@@ -159,6 +160,14 @@ class QueryResponse(BaseModel):
     references: Optional[List[ReferenceItem]] = Field(
         default=None,
         description="Reference list (Disabled when include_references=False, /query/data always includes references.)",
+    )
+    usage: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "LLM token usage of this request, one entry per LLM call "
+            "(keywords / answer): provider, model, input/output/cached tokens, "
+            "llm_cache_hit, status. Numbers and identifiers only, never text."
+        ),
     )
 
 
@@ -413,7 +422,10 @@ def create_query_routes(get_rag: Callable, api_key: Optional[str] = None, top_k:
             # Force stream=False for /query endpoint regardless of include_references setting
             param.stream = False
             # Unified approach: always use aquery_llm for both cases
-            result = await rag.aquery_llm(request.query, param=param)
+            # Collect per-call LLM token usage for the response.
+            with track_request() as request_usage:
+                result = await rag.aquery_llm(request.query, param=param)
+            usage = request_usage.to_payload()
 
             # Extract LLM response and references from unified result
             llm_response = result.get("llm_response", {})
@@ -450,9 +462,13 @@ def create_query_routes(get_rag: Callable, api_key: Optional[str] = None, top_k:
 
             # Return response with or without references based on request
             if request.include_references:
-                return QueryResponse(response=response_content, references=references)
+                return QueryResponse(
+                    response=response_content, references=references, usage=usage
+                )
             else:
-                return QueryResponse(response=response_content, references=None)
+                return QueryResponse(
+                    response=response_content, references=None, usage=usage
+                )
         except Exception as e:
             logger.error(f"Error processing query: {str(e)}", exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))

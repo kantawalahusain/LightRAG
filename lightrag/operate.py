@@ -63,6 +63,7 @@ from lightrag.chunk_schema import (
     strip_internal_multimodal_markup_for_extraction,
 )
 from lightrag.prompt import PROMPTS, resolve_entity_extraction_prompt_profile
+from lightrag.usage_tracking import record_cache_hit
 from lightrag.constants import (
     GRAPH_FIELD_SEP,
     DEFAULT_MAX_ENTITY_TOKENS,
@@ -3935,6 +3936,7 @@ async def kg_query(
         logger.info(
             " == LLM cache == Query cache hit, using cached response as query result"
         )
+        record_cache_hit("query", llm_cache_identity)
         response = cached_response
     else:
         response = await use_model_func(
@@ -4191,6 +4193,7 @@ async def extract_keywords_only(
             cached_response
         )
         if is_valid_payload:
+            record_cache_hit("keyword", llm_cache_identity)
             return hl_keywords, ll_keywords
         else:
             logger.warning(
@@ -5935,6 +5938,7 @@ async def naive_query(
         logger.info(
             " == LLM cache == Query cache hit, using cached response as query result"
         )
+        record_cache_hit("query", llm_cache_identity)
         response = cached_response
     else:
         response = await use_model_func(

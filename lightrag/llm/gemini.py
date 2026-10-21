@@ -507,6 +507,9 @@ async def gemini_complete_if_cache(
                             "total_tokens": getattr(
                                 usage_metadata, "total_token_count", 0
                             ),
+                            "cached_tokens": getattr(
+                                usage_metadata, "cached_content_token_count", None
+                            ),
                         }
                     )
 
@@ -550,6 +553,7 @@ async def gemini_complete_if_cache(
                 "prompt_tokens": getattr(usage, "prompt_token_count", 0),
                 "completion_tokens": getattr(usage, "candidates_token_count", 0),
                 "total_tokens": getattr(usage, "total_token_count", 0),
+                "cached_tokens": getattr(usage, "cached_content_token_count", None),
             }
         )
 

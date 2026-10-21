@@ -150,6 +150,7 @@ from lightrag.llm_roles import (
     _RoleLLMState,
 )
 from lightrag.storage_migrations import _StorageMigrationMixin
+from lightrag.usage_tracking import tracked_role_func
 
 # use the .env that is inside the current folder
 # allows to use different .env file for each lightrag instance
@@ -832,8 +833,17 @@ class LightRAG(_RoleLLMMixin, _StorageMigrationMixin, _PipelineMixin):
         # _build_global_config() call from __post_init__ runs before the role
         # state is built, so fall back to an empty dict in that case.
         states = getattr(self, "_role_llm_states", None) or {}
+        # Wrap on the caller side of the queue so per-request usage is recorded.
         global_config["role_llm_funcs"] = {
-            spec.name: states[spec.name].wrapped if spec.name in states else None
+            spec.name: (
+                tracked_role_func(
+                    spec.name,
+                    states[spec.name].wrapped,
+                    self._build_role_llm_cache_identity(spec.name, states[spec.name]),
+                )
+                if spec.name in states and states[spec.name].wrapped is not None
+                else None
+            )
             for spec in ROLES
         }
         global_config["llm_cache_identities"] = {
